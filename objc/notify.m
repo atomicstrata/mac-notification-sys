@@ -208,33 +208,10 @@ void sendNotification(NSString* title, NSString* subtitle, NSString* message, NS
                     resolveAutoDismiss(notificationId);
             }
         } else {
-            // callbacks come in on main thread, start poll timer there (#86)
-            // copy UUID to NSData so the block owns the lifetime, not the Rust stack
-            NSData* notificationIdData = [NSData dataWithBytes:notificationId length:16];
-            NSDate* pollStarted = [NSDate date];
-            NSTimer* dismissPoll = [NSTimer timerWithTimeInterval:0.5
-                                                          repeats:YES
-                                                            block:^(NSTimer* t) {
-                                                              // wait for delivery before checking dismiss, same logic as main thread
-                                                              if (!rust_notification_is_delivered(notificationIdData.bytes)) {
-                                                                  if (!rust_notification_is_done(notificationIdData.bytes) && -[pollStarted timeIntervalSinceNow] > kDeliveryTimeoutSecs) {
-                                                                      [t invalidate];
-                                                                      resolveAutoDismiss(notificationIdData.bytes);
-                                                                  }
-                                                                  return;
-                                                              }
-                                                              if (wasAutoDismissed()) {
-                                                                  [t invalidate];
-                                                                  resolveAutoDismiss(notificationIdData.bytes);
-                                                              }
-                                                            }];
-            [[NSRunLoop mainRunLoop] addTimer:dismissPoll forMode:NSDefaultRunLoopMode];
-            // Blocks until rust_notification_auto_dismissed / rust_notification_activated /
-            // rust_notification_dismissed signals the Condvar.
+            // Callbacks come in on the main thread. Only a click or an explicit close
+            // completes the wait: no timer treats a late or unlisted notification as
+            // dismissed, so one that is never acted on keeps this thread until exit.
             rust_wait_for_notification(notificationId);
-            dispatch_async(dispatch_get_main_queue(), ^{
-              [dismissPoll invalidate];
-            });
         }
     }
 }
